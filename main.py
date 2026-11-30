@@ -41,7 +41,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.use_inverse_volatility = True
         self.include_global_adrs = True
         self.max_single_stock_weight = 0.08
-        self.rebalance_months = 1
+        self.rebalance_months = 3
         # =====================================================================
 
         # DataNormalizationMode.ADJUSTED includes 100% of SPY dividends reinvested + splits
