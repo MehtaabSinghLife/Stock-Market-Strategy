@@ -19,7 +19,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         # Top (20 * N) by MarketCap = Top 1,000 companies (Russell 1000 equivalent for N=50)
         self.universe_breadth_mult = 20
         self.min_liquidity_percentile = 0.15          # Drops the most illiquid bottom 15% tail of the pool
-        self.institutional_capacity_throttle = False  # False = Full Alpha Mode | True = $470M Mega-Fund Mode
+        self.institutional_capacity_throttle = True  
 
         # ---> SENSITIVITY ANALYSIS: LOGARITHMS & EXPONENTS <---
         self.use_log_size = True   # Natural log ln(geom_cash_size)
