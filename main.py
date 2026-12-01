@@ -6,9 +6,9 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
         # =====================================================================
-        # THE CONTROL PANEL (Version 9.61)
+        # THE CONTROL PANEL (Version 9.62)
         # =====================================================================
-        self.set_start_date(2000, 1, 1)
+        self.set_start_date(2014, 1, 1)
         self.set_end_date(2026, 6, 1)
         self.set_cash(100000)
         self.target_index_size = 50
@@ -296,7 +296,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 self.debug(f"[{self.time.date()}] Volatility scaling fallback triggered: {e}")
 
         self.target_weights.clear()
-        total_portfolio_target = 0.999
+        total_portfolio_target = 0.995
 
         if selected_items:
             raw_scores = {item["symbol"]: item["metric"] for item in selected_items}
