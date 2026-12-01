@@ -6,16 +6,13 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
         # =====================================================================
-        # THE CONTROL PANEL (Version 9)
+        # THE CONTROL PANEL (Version 9.61)
         # =====================================================================
         self.set_start_date(2000, 1, 1)
         self.set_end_date(2026, 6, 1)
         self.set_cash(100000)
-
-        # ---> CHANGE ONLY THIS NUMBER (Try 50, 100, 500, or 1000!) <---
         self.target_index_size = 50
 
-        # SCALE-INVARIANT UNIVERSE SETTINGS (Zero Magic Dollar or Year Numbers!):
         # Top (20 * N) by MarketCap = Top 1,000 companies (Russell 1000 equivalent for N=50)
         self.universe_breadth_mult = 20
         self.min_liquidity_percentile = 0.15          # Drops the most illiquid bottom 15% tail of the pool
@@ -32,15 +29,15 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.vol_lookback = 126    # 126 trading days (~6 months) volatility window
 
         # AUTO-SCALING RULES (Pure functions of target_index_size):
-        self.entry_rank_buffer = int(self.target_index_size * 0.80)  # Top 80% auto-join
-        self.exit_rank_buffer  = int(self.target_index_size * 1.30)  # Drop below 130% = killed
+        self.entry_rank_buffer = int(self.target_index_size * 0.70)  # Top 75% auto-join
+        self.exit_rank_buffer  = int(self.target_index_size * 1.35)  # Drop below 135% = killed
         self.drift_tolerance   = max(0.001, 0.375 / self.target_index_size)
 
         # CORE STRATEGY SETTINGS:
         self.weight_metric = "PURE_COMPOUNDER"
         self.use_inverse_volatility = True
         self.include_global_adrs = True
-        self.max_single_stock_weight = 0.08
+        self.max_single_stock_weight = 0.085
         self.rebalance_months = 3
         # =====================================================================
 
@@ -53,7 +50,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.set_benchmark(self.spy)
 
         self.settings.minimum_order_margin_portfolio_percentage = 0
-        self.settings.free_portfolio_value_percentage = 0.005
+        self.settings.free_portfolio_value_percentage = 0.001
 
         self.universe_settings.resolution = Resolution.DAILY
         self.current_holdings = set()
@@ -63,7 +60,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.pending_liquidations = set()
         self.pending_buys = {}
 
-        # Benchmark & Pure Line Chart Setup (No Candlesticks!)
+        # Benchmark & Pure Line Chart Setup 
         self.first_bar_date = None
         self.spy_start_price = None
         self.last_plot_date = None
@@ -118,7 +115,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             if months_passed < self.rebalance_months:
                 return Universe.UNCHANGED
 
-        # STEP 1: Structural Corporate Filter & Share-Class Deduplication (Zero Magic Dollar Numbers)
+        # STEP 1: Structural Corporate Filter & Share-Class Deduplication
         deduped_companies = {}
 
         for f in fundamental:
@@ -144,7 +141,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         if not deduped_companies:
             return Universe.UNCHANGED
 
-        # STEP 2: Scale-Invariant Russell-1000 Style Pool (Top 20*N by MarketCap, minus bottom 15% illiquid tail)
+        # STEP 2: Scale-Invariant Russell-1000 Style Pool
         pool_size = self.target_index_size * self.universe_breadth_mult
         by_mcap = sorted(deduped_companies.values(), key=lambda x: x.market_cap, reverse=True)
         mcap_pool = by_mcap[:min(len(by_mcap), pool_size)]
@@ -174,7 +171,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 roic   = 0.5 * roic_1y + 0.5 * (roic_3y if roic_3y > 0 else roic_1y)
                 growth = 0.5 * rev_growth_1 + 0.5 * (rev_growth_3 if rev_growth_3 > -0.5 else rev_growth_1)
 
-                min_growth_req = 0.0 if self.target_index_size <= 200 else -0.25
+                min_growth_req = -0.10 
 
                 if 0 < sales_yield < 10.0 and 0 < fcf_yield < 1.0 and 0 < gross_margin <= 1.0 and roic > 0 and growth > min_growth_req:
                     revenue_dollars      = f.market_cap * sales_yield
@@ -299,7 +296,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 self.debug(f"[{self.time.date()}] Volatility scaling fallback triggered: {e}")
 
         self.target_weights.clear()
-        total_portfolio_target = 0.995
+        total_portfolio_target = 0.999
 
         if selected_items:
             raw_scores = {item["symbol"]: item["metric"] for item in selected_items}
