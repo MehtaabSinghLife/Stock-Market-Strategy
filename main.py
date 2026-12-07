@@ -6,42 +6,46 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
         # =====================================================================
-        # THE CONTROL PANEL (Version 9.62)
+        # THE CONTROL PANEL (Version 10.3)
         # =====================================================================
         self.set_start_date(2014, 1, 1)
         self.set_end_date(2026, 6, 1)
         self.set_cash(100000)
-        self.target_index_size = 50
+        self.target_index_size = 20
 
-        # Top (20 * N) by MarketCap = Top 1,000 companies (Russell 1000 equivalent for N=50)
+        # Pool Breadth: Top (20 * 25) by MarketCap = Top 500 US large-caps
         self.universe_breadth_mult = 20
-        self.min_liquidity_percentile = 0.15          # Drops the most illiquid bottom 15% tail of the pool
-        self.institutional_capacity_throttle = True  
+        self.min_liquidity_percentile = 0.15          # Drops least liquid 15% tail
+        self.institutional_capacity_throttle = True   # Liquidity-adjusted cap (conviction mode)
 
-        # ---> SENSITIVITY ANALYSIS: LOGARITHMS & EXPONENTS <---
-        self.use_log_size = True   # Natural log ln(geom_cash_size)
-        self.use_log_val  = True   # Natural log ln(1 + fcf_yield * 100)
-        self.exp_size     = 1.00   # Exponent on size term
-        self.exp_roic     = 1.00   # ROIC quality exponent
-        self.exp_growth   = 1.00   # Revenue growth exponent
-        self.exp_val      = 1.00   # Exponent on valuation term
-        self.exp_vol      = 2.00   # Inverse-Volatility^2 = Inverse Variance (Kelly/Markowitz)
-        self.vol_lookback = 126    # 126 trading days (~6 months) volatility window
+        # ---> MULTI-FACTOR SENSITIVITY CONTROLS <---
+        self.use_log_size = True    # ln(geom_cash_size)
+        self.use_log_val  = True    # ln(1 + fcf_yield * 100)
+        self.exp_size     = 1.00    # Cash flow size exponent
+        self.exp_roic     = 1.00    # ROIC quality exponent
+        self.exp_growth   = 1.00    # Revenue growth exponent
+        self.exp_val      = 1.00    # Valuation yield exponent
+        self.exp_vol      = 2.00    # Inverse Variance (Markowitz / Kelly penalty)
+        self.vol_lookback = 126     # 126 trading days (~6 calendar months)
 
-        # AUTO-SCALING RULES (Pure functions of target_index_size):
-        self.entry_rank_buffer = int(self.target_index_size * 0.70)  # Top 75% auto-join
-        self.exit_rank_buffer  = int(self.target_index_size * 1.35)  # Drop below 135% = killed
+        # AUTO-SCALING HYSTERESIS BUFFERS (Functions of target_index_size):
+        self.entry_rank_buffer = int(self.target_index_size * 0.70)  
+        self.exit_rank_buffer  = int(self.target_index_size * 1.35)  
         self.drift_tolerance   = max(0.001, 0.375 / self.target_index_size)
 
-        # CORE STRATEGY SETTINGS:
+        # ---> PORTFOLIO WEIGHTING ENGINE <---
+        # "EQUAL_WEIGHT": Peak Champion architecture (3.98% each with semi-annual rebalancing harvest)
+        # "CONVICTION": Metric-weighted with single-stock cap
+        self.weight_distribution_mode = "EQUAL_WEIGHT"
+        self.max_single_stock_weight  = 0.100         # 10.0% Single-Stock Cap 
+
         self.weight_metric = "PURE_COMPOUNDER"
         self.use_inverse_volatility = True
         self.include_global_adrs = True
-        self.max_single_stock_weight = 0.085
-        self.rebalance_months = 3
+        self.rebalance_months = 3                 
         # =====================================================================
 
-        # DataNormalizationMode.ADJUSTED includes 100% of SPY dividends reinvested + splits
+        # Benchmark: SPY Total Return (Dividends Reinvested + Splits via ADJUSTED)
         self.spy = self.add_equity(
             "SPY",
             Resolution.DAILY,
@@ -50,7 +54,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.set_benchmark(self.spy)
 
         self.settings.minimum_order_margin_portfolio_percentage = 0
-        self.settings.free_portfolio_value_percentage = 0.001
+        self.settings.free_portfolio_value_percentage = 0.001  # 0.1% cash execution buffer
 
         self.universe_settings.resolution = Resolution.DAILY
         self.current_holdings = set()
@@ -60,7 +64,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.pending_liquidations = set()
         self.pending_buys = {}
 
-        # Benchmark & Pure Line Chart Setup 
+        # Benchmark & Pure Line Chart Setup
         self.first_bar_date = None
         self.spy_start_price = None
         self.last_plot_date = None
@@ -74,13 +78,13 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         line_chart.add_series(Series("S&P 500 Total Return ($100k)", SeriesType.LINE, "$", Color.from_argb(56, 189, 248)))
         self.add_chart(line_chart)
 
-        # 2. Also add Line Series onto main "Strategy Equity" Chart
+        # 2. Strategy Equity Tab
         se_chart = Chart("Strategy Equity")
         se_chart.add_series(Series("Index Line ($100k)", SeriesType.LINE, "$", Color.from_argb(255, 107, 0)))
         se_chart.add_series(Series("S&P 500 Total Return ($100k)", SeriesType.LINE, "$", Color.from_argb(56, 189, 248)))
         self.add_chart(se_chart)
 
-        # Reboot-safe rebalance state
+        # Reboot-safe rebalance state for live deployment
         self.last_rebalance_year = -1
         self.last_rebalance_month = -1
         if self.live_mode and self.object_store.contains_key("last_rebalance_ym"):
@@ -110,19 +114,20 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             return default
 
     def select_fundamental_universe(self, fundamental: list[Fundamental]) -> list[Symbol]:
+        # Semi-Annual Schedule Check
         if self.last_rebalance_month != -1:
             months_passed = (self.time.year - self.last_rebalance_year) * 12 + (self.time.month - self.last_rebalance_month)
             if months_passed < self.rebalance_months:
                 return Universe.UNCHANGED
 
-        # STEP 1: Structural Corporate Filter & Share-Class Deduplication
+        # STEP 1: Corporate Structure Filter & Share-Class Deduplication
         deduped_companies = {}
 
         for f in fundamental:
             if not f.has_fundamental_data or f.price <= 5 or f.market_cap <= 0 or f.dollar_volume <= 0:
                 continue
 
-            # Exclude K-1 Limited Partnerships / MLPs (blocks low-float traps like CQP & protects Roth IRA)
+            # Exclude K-1 Limited Partnerships / MLPs
             if f.company_reference.is_limited_partnership:
                 continue
 
@@ -134,14 +139,14 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             if not comp_id:
                 continue
 
-            # Keep only the most liquid share class per company
+            # Deduplicate multiple share classes: preserve the most liquid
             if comp_id not in deduped_companies or f.dollar_volume > deduped_companies[comp_id].dollar_volume:
                 deduped_companies[comp_id] = f
 
         if not deduped_companies:
             return Universe.UNCHANGED
 
-        # STEP 2: Scale-Invariant Russell-1000 Style Pool
+        # STEP 2: Scale-Invariant Pool Construction
         pool_size = self.target_index_size * self.universe_breadth_mult
         by_mcap = sorted(deduped_companies.values(), key=lambda x: x.market_cap, reverse=True)
         mcap_pool = by_mcap[:min(len(by_mcap), pool_size)]
@@ -152,7 +157,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
         valid_companies = {}
 
-        # STEP 3: Fundamental Scoring Inside the Scale-Invariant Pool
+        # STEP 3: Multi-Factor Fundamental Scoring
         for f in mcap_pool:
             if f.dollar_volume < dvol_cutoff:
                 continue
@@ -171,7 +176,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 roic   = 0.5 * roic_1y + 0.5 * (roic_3y if roic_3y > 0 else roic_1y)
                 growth = 0.5 * rev_growth_1 + 0.5 * (rev_growth_3 if rev_growth_3 > -0.5 else rev_growth_1)
 
-                min_growth_req = -0.10 
+                min_growth_req = 0.04  # Secular growth filter hurdle (+4% blended revenue growth)
 
                 if 0 < sales_yield < 10.0 and 0 < fcf_yield < 1.0 and 0 < gross_margin <= 1.0 and roic > 0 and growth > min_growth_req:
                     revenue_dollars      = f.market_cap * sales_yield
@@ -193,7 +198,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                     else:
                         val_term = clamped_fcf_yield ** self.exp_val
 
-                    # 3. ROIC & Growth:
+                    # 3. ROIC & Growth terms:
                     roic_term   = min(roic, 1.0) ** self.exp_roic
                     growth_term = max(0.10, 1.0 + min(growth, 1.0)) ** self.exp_growth
 
@@ -234,6 +239,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
         ranked_list = sorted(valid_companies.values(), key=lambda x: x["metric"], reverse=True)
 
+        # STEP 4: Turnover Hysteresis Buffers (70% Entry / 135% Exit)
         selected_items = []
         selected_symbols = set()
 
@@ -255,6 +261,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 selected_items.append(item)
                 selected_symbols.add(item["symbol"])
 
+        # STEP 5: Inverse Volatility Denominator Adjustment
         if self.use_inverse_volatility and selected_items:
             syms = [x["symbol"] for x in selected_items]
             try:
@@ -280,7 +287,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                         if c >= min_bars_required and not math.isnan(v) and v > 0:
                             valid_vols.append(float(v))
 
-                    # Cross-sectional median volatility fallback (Zero magic fallback numbers!)
+                    # Cross-sectional median volatility fallback
                     valid_vols.sort()
                     median_vol = valid_vols[len(valid_vols) // 2] if valid_vols else 0.02
 
@@ -295,46 +302,59 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             except Exception as e:
                 self.debug(f"[{self.time.date()}] Volatility scaling fallback triggered: {e}")
 
+        # STEP 6: Target Weight Allocation
         self.target_weights.clear()
-        total_portfolio_target = 0.995
+        total_portfolio_target = 0.995  # 99.5% capital deployed (0.5% cash buffer)
 
         if selected_items:
-            raw_scores = {item["symbol"]: item["metric"] for item in selected_items}
+            n_items = len(selected_items)
 
-            sorted_vols = sorted(item["volume"] for item in selected_items)
-            median_dvol = max(1.0, sorted_vols[len(sorted_vols) // 2])
-            equal_weight_floor = total_portfolio_target / max(1, len(selected_items))
+            # -----------------------------------------------------------------
+            # ARCHITECTURE A: EQUAL-WEIGHT REBALANCING HARVEST (Peak Champion)
+            # -----------------------------------------------------------------
+            if self.weight_distribution_mode == "EQUAL_WEIGHT":
+                equal_weight = total_portfolio_target / max(1, n_items)
+                for item in selected_items:
+                    self.target_weights[item["symbol"]] = equal_weight
 
-            sym_max_cap = {}
-            for item in selected_items:
-                sym = item["symbol"]
-                if self.institutional_capacity_throttle:
-                    rel_liq = min(1.0, math.sqrt(item["volume"] / median_dvol))
-                    sym_max_cap[sym] = max(equal_weight_floor, self.max_single_stock_weight * rel_liq)
-                else:
-                    sym_max_cap[sym] = self.max_single_stock_weight
+            # -----------------------------------------------------------------
+            # ARCHITECTURE B: CONVICTION WEIGHTING WITH LIQUIDITY THROTTLING
+            # -----------------------------------------------------------------
+            else:
+                raw_scores = {item["symbol"]: item["metric"] for item in selected_items}
+                sorted_vols = sorted(item["volume"] for item in selected_items)
+                median_dvol = max(1.0, sorted_vols[len(sorted_vols) // 2])
+                equal_weight_floor = total_portfolio_target / max(1, n_items)
 
-            capped_symbols = set()
+                sym_max_cap = {}
+                for item in selected_items:
+                    sym = item["symbol"]
+                    if self.institutional_capacity_throttle:
+                        rel_liq = min(1.0, math.sqrt(item["volume"] / median_dvol))
+                        sym_max_cap[sym] = max(equal_weight_floor, self.max_single_stock_weight * rel_liq)
+                    else:
+                        sym_max_cap[sym] = self.max_single_stock_weight
 
-            for _ in range(10):
-                uncapped_score_sum = sum(score for sym, score in raw_scores.items() if sym not in capped_symbols)
-                capped_weight_sum = sum(self.target_weights[sym] for sym in capped_symbols)
-                remaining_weight = total_portfolio_target - capped_weight_sum
-                if uncapped_score_sum <= 0 or remaining_weight <= 0:
-                    break
-                newly_capped = False
-                for sym, score in raw_scores.items():
-                    if sym not in capped_symbols:
-                        w = (score / uncapped_score_sum) * remaining_weight
-                        cap_for_sym = sym_max_cap[sym]
-                        if w > cap_for_sym:
-                            self.target_weights[sym] = cap_for_sym
-                            capped_symbols.add(sym)
-                            newly_capped = True
-                        else:
-                            self.target_weights[sym] = w
-                if not newly_capped:
-                    break
+                capped_symbols = set()
+                for _ in range(10):
+                    uncapped_score_sum = sum(score for sym, score in raw_scores.items() if sym not in capped_symbols)
+                    capped_weight_sum = sum(self.target_weights[sym] for sym in capped_symbols)
+                    remaining_weight = total_portfolio_target - capped_weight_sum
+                    if uncapped_score_sum <= 0 or remaining_weight <= 0:
+                        break
+                    newly_capped = False
+                    for sym, score in raw_scores.items():
+                        if sym not in capped_symbols:
+                            w = (score / uncapped_score_sum) * remaining_weight
+                            cap_for_sym = sym_max_cap[sym]
+                            if w > cap_for_sym:
+                                self.target_weights[sym] = cap_for_sym
+                                capped_symbols.add(sym)
+                                newly_capped = True
+                            else:
+                                self.target_weights[sym] = w
+                    if not newly_capped:
+                        break
 
         self.current_holdings = selected_symbols
         self.rebalance_stage = 1
@@ -348,7 +368,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         if self.spy_start_price is None and self.securities[self.spy].price > 0:
             self.spy_start_price = self.securities[self.spy].price
 
-        # Plot pure Line Chart comparison (Index vs. S&P 500 Total Return with Dividends Reinvested)
+        # Plot pure Line Chart comparison (Index vs. S&P 500 Total Return)
         current_date = self.time.date()
         if current_date != self.last_plot_date and self.spy_start_price and self.securities[self.spy].price > 0:
             self.trading_days_seen += 1
@@ -367,6 +387,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         if self.rebalance_stage == 0 or self.portfolio.total_portfolio_value <= 0:
             return
 
+        # Stage 1: Liquidate non-target assets and down-trim overweight positions
         if self.rebalance_stage == 1:
             self.pending_buys.clear()
             self.pending_liquidations.clear()
@@ -396,6 +417,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             self.rebalance_stage = 2
             return
 
+        # Stage 2: Staged buy orders with execution retry
         if self.rebalance_stage == 2:
             self.stage2_days_elapsed += 1
 
@@ -455,6 +477,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         top50_weight = sum(x[1] for x in invested[:50]) * 100
         lines = [
             f"\n=== DATE AUDIT: {self.first_bar_date} -> {self.time.date()} ({years:.2f} yrs) ===",
+            f"=== WEIGHTING ENGINE: {self.weight_distribution_mode} ===",
             f"=== FORMULA: log_size={self.use_log_size}, log_val={self.use_log_val}, roic^{self.exp_roic}, growth^{self.exp_growth}, vol^-{self.exp_vol} ===",
             f"=== INDEX TOTAL RETURN: {idx_ret:+.2f}% (CAGR: {idx_cagr:.2f}% | End: ${self.portfolio.total_portfolio_value:,.2f}) ===",
             f"=== S&P 500 TOTAL RETURN (DRIP): {spy_tr_ret:+.2f}% (CAGR: {spy_tr_cagr:.2f}% | End: ${spy_tr_equity:,.2f}) ===",
