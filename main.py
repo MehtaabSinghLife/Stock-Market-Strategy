@@ -6,10 +6,10 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
         # =====================================================================
-        # THE CONTROL PANEL (Version 10.3)
+        # THE CONTROL PANEL (Version 10.4 - Live Dashboard & Production Ready)
         # =====================================================================
-        self.set_start_date(2014, 1, 1)
-        self.set_end_date(2026, 6, 1)
+        self.set_start_date(2026, 1, 1)
+        self.set_end_date(2026, 9, 1)
         self.set_cash(100000)
         self.target_index_size = 20
 
@@ -34,7 +34,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.drift_tolerance   = max(0.001, 0.375 / self.target_index_size)
 
         # ---> PORTFOLIO WEIGHTING ENGINE <---
-        # "EQUAL_WEIGHT": Peak Champion architecture (3.98% each with semi-annual rebalancing harvest)
+        # "EQUAL_WEIGHT": Peak Champion architecture (3.98% each with quarterly harvest)
         # "CONVICTION": Metric-weighted with single-stock cap
         self.weight_distribution_mode = "EQUAL_WEIGHT"
         self.max_single_stock_weight  = 0.100         # 10.0% Single-Stock Cap 
@@ -69,8 +69,13 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.spy_start_price = None
         self.last_plot_date = None
         self.trading_days_seen = 0
-        total_days = max(1, (self.end_date - self.start_date).days)
-        self.plot_every_n_days = max(1, int(math.ceil((total_days * 0.70) / 3800.0)))
+
+        # Adjust chart resolution: daily in live mode, sampled in multi-decade backtests
+        if self.live_mode:
+            self.plot_every_n_days = 1
+        else:
+            total_days = max(1, (self.end_date - self.start_date).days)
+            self.plot_every_n_days = max(1, int(math.ceil((total_days * 0.70) / 3800.0)))
 
         # 1. Dedicated Pure Line Chart Tab ("Equity Curve (Line)")
         line_chart = Chart("Equity Curve (Line)")
@@ -84,16 +89,18 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         se_chart.add_series(Series("S&P 500 Total Return ($100k)", SeriesType.LINE, "$", Color.from_argb(56, 189, 248)))
         self.add_chart(se_chart)
 
-        # Reboot-safe rebalance state for live deployment
+        # Reboot-safe rebalance state with permission-safe fallback
         self.last_rebalance_year = -1
         self.last_rebalance_month = -1
-        if self.live_mode and self.object_store.contains_key("last_rebalance_ym"):
+        if self.live_mode:
             try:
-                ym = self.object_store.read("last_rebalance_ym").split("-")
-                self.last_rebalance_year = int(ym[0])
-                self.last_rebalance_month = int(ym[1])
-            except:
-                pass
+                if self.object_store.contains_key("last_rebalance_ym"):
+                    ym = self.object_store.read("last_rebalance_ym").split("-")
+                    self.last_rebalance_year = int(ym[0])
+                    self.last_rebalance_month = int(ym[1])
+                    self.log(f"[STATE] Restored rebalance schedule: {self.last_rebalance_year}-{self.last_rebalance_month}")
+            except Exception as e:
+                self.log(f"[STATE] ObjectStore access bypassed ({e}). Active portfolio memory fallback enabled.")
 
         self.add_universe(self.select_fundamental_universe)
 
@@ -114,7 +121,14 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             return default
 
     def select_fundamental_universe(self, fundamental: list[Fundamental]) -> list[Symbol]:
-        # Semi-Annual Schedule Check
+        # Live Reboot Guard: If container restarted while invested, lock schedule to avoid double rebalance
+        if self.live_mode and self.last_rebalance_month == -1 and self.portfolio.invested:
+            self.last_rebalance_month = self.time.month
+            self.last_rebalance_year = self.time.year
+            self.log(f"[REBOOT GUARD] Container restarted while invested. Next rebalance locked for {self.rebalance_months} months.")
+            return Universe.UNCHANGED
+
+        # Quarterly/Semi-Annual Schedule Check
         if self.last_rebalance_month != -1:
             months_passed = (self.time.year - self.last_rebalance_year) * 12 + (self.time.month - self.last_rebalance_month)
             if months_passed < self.rebalance_months:
@@ -228,8 +242,12 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.last_rebalance_month = self.time.month
         self.last_rebalance_year = self.time.year
 
+        # Safe-wrapped ObjectStore save for live mode
         if self.live_mode:
-            self.object_store.save("last_rebalance_ym", f"{self.time.year}-{self.time.month}")
+            try:
+                self.object_store.save("last_rebalance_ym", f"{self.time.year}-{self.time.month}")
+            except Exception:
+                pass
 
         if self.portfolio.invested:
             self.current_holdings = {
@@ -367,6 +385,16 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             self.first_bar_date = self.time.date()
         if self.spy_start_price is None and self.securities[self.spy].price > 0:
             self.spy_start_price = self.securities[self.spy].price
+
+        # Update Live Console Dashboard KPI Badges
+        if self.live_mode and self.portfolio.total_portfolio_value > 0:
+            self.set_runtime_statistic("Portfolio Equity", f"${self.portfolio.total_portfolio_value:,.2f}")
+            self.set_runtime_statistic("Active Compounders", f"{len(self.current_holdings)} / {self.target_index_size}")
+            self.set_runtime_statistic("Cash Reserve", f"${self.portfolio.cash:,.2f}")
+            if self.spy_start_price and self.securities[self.spy].price > 0:
+                spy_perf = ((self.securities[self.spy].price / self.spy_start_price) - 1.0) * 100
+                idx_perf = ((self.portfolio.total_portfolio_value / 100000.0) - 1.0) * 100
+                self.set_runtime_statistic("Alpha vs SPY", f"{idx_perf - spy_perf:+.2f}%")
 
         # Plot pure Line Chart comparison (Index vs. S&P 500 Total Return)
         current_date = self.time.date()
