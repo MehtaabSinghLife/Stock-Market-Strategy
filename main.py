@@ -5,8 +5,8 @@ from AlgorithmImports import *
 class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
-        self.set_start_date(2015, 1, 1)
-        self.set_end_date(2025, 1, 1)
+        self.set_start_date(1997, 1, 1)
+        self.set_end_date(2027, 1, 1)
         self.set_cash(100000)
 
         self.target_index_size = 20
@@ -28,6 +28,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
         self.current_holdings = set()
         self.target_weights = {}
+        self.latest_ranks = {}
         self.rebalance_stage = 0
         self.stage2_days_elapsed = 0
         self.pending_liquidations = set()
@@ -133,6 +134,8 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             self.current_holdings = {kvp.key for kvp in self.portfolio if kvp.value.invested and kvp.key != self.spy}
 
         ranked_list = sorted(valid_companies.values(), key=lambda x: x["metric"], reverse=True)
+        self.latest_ranks = {item["symbol"]: rank for rank, item in enumerate(ranked_list, 1)}
+
         selected_items = []
         selected_symbols = set()
 
@@ -225,7 +228,6 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             if (self.trading_days_seen % self.plot_every_n_days == 0) or (self.trading_days_seen == 1):
                 spy_tr_val = 100000.0 * (spy_price / self.spy_start_price)
 
-                # Exactly 7 user series (stays under QC's 10-series quota with built-in series)
                 self.plot("Log Performance", "Portfolio", math.log10(max(1.0, idx_val)))
                 self.plot("Log Performance", "SPY TR", math.log10(max(1.0, spy_tr_val)))
 
@@ -324,32 +326,39 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             else:
                 lines.append(f"{period:<8} | Insufficient history ({len(self.equity_history)}/{self.rolling_specs[period]['days']} days)")
 
-        # Current Holdings Table Output
-        total_val = max(1.0, self.portfolio.total_portfolio_value)
-        invested = [
-            (kvp.key.value, kvp.value.holdings_value / total_val, kvp.value.holdings_value)
-            for kvp in self.portfolio if kvp.value.invested and kvp.key != self.spy
-        ]
-        invested.sort(key=lambda x: x[2], reverse=True)
+        lines.append("=" * 88)
 
-        lines.extend([
-            "=" * 88,
-            f"CURRENT PORTFOLIO HOLDINGS ({len(invested)} Positions)",
-            "-" * 88,
-            f"{'#':<3} | {'Ticker':<8} | {'Weight (%)':<12} | {'Market Value ($)':<18}",
-            "-" * 88
-        ])
+        # Collect and display final holdings details: Symbol, Rank, Weight, Value
+        total_portfolio_value = self.portfolio.total_portfolio_value
+        holdings_summary = []
+        for kvp in self.portfolio:
+            sym = kvp.key
+            holding = kvp.value
+            if holding.invested and sym != self.spy:
+                weight = (holding.holdings_value / total_portfolio_value * 100.0) if total_portfolio_value > 0 else 0.0
+                rank = self.latest_ranks.get(sym, "N/A")
+                holdings_summary.append({
+                    "symbol": sym.value,
+                    "rank": rank,
+                    "weight": weight,
+                    "value": holding.holdings_value
+                })
 
-        for rank, (ticker, weight, val) in enumerate(invested, 1):
-            lines.append(f"{rank:<3} | {ticker:<8} | {weight * 100:>10.2f}% | ${val:>16,.2f}")
+        # Sort holdings by their fundamental rank
+        holdings_summary.sort(key=lambda x: (x["rank"] if isinstance(x["rank"], int) else 99999, -x["value"]))
 
-        cash_val = self.portfolio.cash
-        cash_pct = (cash_val / total_val) * 100.0
-        lines.extend([
-            "-" * 88,
-            f"Cash Reserve: ${cash_val:,.2f} ({cash_pct:.2f}%)",
-            f"Total Portfolio Value: ${self.portfolio.total_portfolio_value:,.2f}",
-            "=" * 88
-        ])
+        lines.append("")
+        lines.append("=" * 88)
+        lines.append("FINAL HOLDINGS DETAILS")
+        lines.append("=" * 88)
+        lines.append(f"{'Symbol':<12} | {'Rank':<8} | {'Weight (%)':<12} | {'Value ($)':<16}")
+        lines.append("-" * 88)
 
+        if holdings_summary:
+            for item in holdings_summary:
+                lines.append(f"{item['symbol']:<12} | {str(item['rank']):<8} | {item['weight']:>10.2f}% | ${item['value']:>14.2f}")
+        else:
+            lines.append("No active index holdings at algorithm completion.")
+
+        lines.append("=" * 88)
         self.log("\n".join(lines))
