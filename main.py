@@ -5,8 +5,8 @@ from AlgorithmImports import *
 class CustomGlobalFundamentalIndex(QCAlgorithm):
 
     def initialize(self):
-        self.set_start_date(1997, 1, 1)
-        self.set_end_date(2027, 1, 1)
+        self.set_start_date(2015, 1, 1)
+        self.set_end_date(2025, 1, 1)
         self.set_cash(100000)
 
         self.target_index_size = 20
@@ -184,7 +184,6 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                     spy_cagr = ((spy_price / past_spy) ** (1.0 / years) - 1.0) * 100.0
                     self.rolling_excess_records[label].append(idx_cagr - spy_cagr)
 
-        # Expanding-to-rolling window calculates beta & alpha immediately from Day 5
         n_returns = len(self.daily_returns)
         if n_returns >= 5:
             window_size = min(n_returns, 252)
@@ -226,21 +225,18 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             if (self.trading_days_seen % self.plot_every_n_days == 0) or (self.trading_days_seen == 1):
                 spy_tr_val = 100000.0 * (spy_price / self.spy_start_price)
 
-                # 1 & 2: Log10 Performance Chart (2 Series)
+                # Exactly 7 user series (stays under QC's 10-series quota with built-in series)
                 self.plot("Log Performance", "Portfolio", math.log10(max(1.0, idx_val)))
                 self.plot("Log Performance", "SPY TR", math.log10(max(1.0, spy_tr_val)))
 
-                # 3, 4, 5: Rolling Excess Returns (3 Series)
                 for period in ["1-Year", "3-Year", "5-Year"]:
                     records = self.rolling_excess_records[period]
                     if records:
                         self.plot(f"Rolling {period}", "Excess (%)", records[-1])
 
-                # 6: Jensens Alpha Chart (No apostrophe; plotted every sampled day)
                 if self.jensens_alphas:
                     self.plot("Jensens Alpha", "Alpha (%)", self.jensens_alphas[-1])
 
-                # 7: Beta Chart
                 if self.betas:
                     self.plot("Portfolio Beta", "Beta", self.betas[-1])
 
@@ -328,5 +324,32 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             else:
                 lines.append(f"{period:<8} | Insufficient history ({len(self.equity_history)}/{self.rolling_specs[period]['days']} days)")
 
-        lines.append("=" * 88)
+        # Current Holdings Table Output
+        total_val = max(1.0, self.portfolio.total_portfolio_value)
+        invested = [
+            (kvp.key.value, kvp.value.holdings_value / total_val, kvp.value.holdings_value)
+            for kvp in self.portfolio if kvp.value.invested and kvp.key != self.spy
+        ]
+        invested.sort(key=lambda x: x[2], reverse=True)
+
+        lines.extend([
+            "=" * 88,
+            f"CURRENT PORTFOLIO HOLDINGS ({len(invested)} Positions)",
+            "-" * 88,
+            f"{'#':<3} | {'Ticker':<8} | {'Weight (%)':<12} | {'Market Value ($)':<18}",
+            "-" * 88
+        ])
+
+        for rank, (ticker, weight, val) in enumerate(invested, 1):
+            lines.append(f"{rank:<3} | {ticker:<8} | {weight * 100:>10.2f}% | ${val:>16,.2f}")
+
+        cash_val = self.portfolio.cash
+        cash_pct = (cash_val / total_val) * 100.0
+        lines.extend([
+            "-" * 88,
+            f"Cash Reserve: ${cash_val:,.2f} ({cash_pct:.2f}%)",
+            f"Total Portfolio Value: ${self.portfolio.total_portfolio_value:,.2f}",
+            "=" * 88
+        ])
+
         self.log("\n".join(lines))
