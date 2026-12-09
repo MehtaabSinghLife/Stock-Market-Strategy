@@ -46,6 +46,9 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
         self.daily_returns = []
         self.jensens_alphas = []
         self.betas = []
+        self.log_returns = []
+        self.port_slopes = []
+        self.spy_slopes = []
 
         self.rolling_specs = {
             "1-Year": {"days": 252,  "years": 1.0},
@@ -53,9 +56,35 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             "5-Year": {"days": 1260, "years": 5.0}
         }
         self.rolling_excess_records = {k: [] for k in self.rolling_specs.keys()}
+        self.rolling_port_records = {k: [] for k in self.rolling_specs.keys()}
+        self.rolling_spy_records = {k: [] for k in self.rolling_specs.keys()}
 
         self.last_rebalance_year = -1
         self.last_rebalance_month = -1
+
+        # Register charts with proper units while staying within the 10-series quota (8 unique names)
+        slope_chart = Chart("Log Return Slope")
+        slope_chart.add_series(Series("Portfolio Slope", SeriesType.LINE, 0, "%"))
+        slope_chart.add_series(Series("SPY TR Slope", SeriesType.LINE, 0, "%"))
+        self.add_chart(slope_chart)
+
+        for period in ["1-Year", "3-Year", "5-Year"]:
+            rolling_chart = Chart(f"Rolling {period}")
+            rolling_chart.add_series(Series("Portfolio", SeriesType.LINE, 0, "%"))
+            rolling_chart.add_series(Series("SPY TR", SeriesType.LINE, 0, "%"))
+            rolling_chart.add_series(Series("Excess (%)", SeriesType.LINE, 0, "%"))
+            rolling_chart.add_series(Series("Baseline", SeriesType.LINE, 0, "%"))
+            self.add_chart(rolling_chart)
+
+        alpha_chart = Chart("Jensens Alpha")
+        alpha_chart.add_series(Series("Alpha (%)", SeriesType.LINE, 0, "%"))
+        alpha_chart.add_series(Series("SPY TR", SeriesType.LINE, 0, "%"))
+        self.add_chart(alpha_chart)
+
+        beta_chart = Chart("Portfolio Beta")
+        beta_chart.add_series(Series("Beta", SeriesType.LINE, 0, ""))
+        beta_chart.add_series(Series("SPY TR", SeriesType.LINE, 0, ""))
+        self.add_chart(beta_chart)
 
         self.add_universe(self.select_fundamental_universe)
 
@@ -185,6 +214,8 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 if past_idx > 0 and past_spy > 0:
                     idx_cagr = ((idx_val / past_idx) ** (1.0 / years) - 1.0) * 100.0
                     spy_cagr = ((spy_price / past_spy) ** (1.0 / years) - 1.0) * 100.0
+                    self.rolling_port_records[label].append(idx_cagr)
+                    self.rolling_spy_records[label].append(spy_cagr)
                     self.rolling_excess_records[label].append(idx_cagr - spy_cagr)
 
         n_returns = len(self.daily_returns)
@@ -208,6 +239,28 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             self.betas.append(1.0)
             self.jensens_alphas.append(0.0)
 
+        if self.spy_start_price and self.spy_start_price > 0:
+            port_log_ret = math.log(max(1.0, idx_val) / 100000.0) * 100.0
+            spy_tr_val = 100000.0 * (spy_price / self.spy_start_price)
+            spy_log_ret = math.log(max(1.0, spy_tr_val) / 100000.0) * 100.0
+            self.log_returns.append((port_log_ret, spy_log_ret))
+
+            n_logs = len(self.log_returns)
+            if n_logs >= 5:
+                w = min(n_logs, 252)
+                sub_window = self.log_returns[-w:]
+                yp = [x[0] for x in sub_window]
+                ys = [x[1] for x in sub_window]
+                mean_i = (w - 1.0) / 2.0
+                denom = w * (w * w - 1.0) / 12.0
+                num_p = sum((i - mean_i) * y for i, y in enumerate(yp))
+                num_s = sum((i - mean_i) * y for i, y in enumerate(ys))
+                self.port_slopes.append((num_p / denom) * 252.0)
+                self.spy_slopes.append((num_s / denom) * 252.0)
+            else:
+                self.port_slopes.append(0.0)
+                self.spy_slopes.append(0.0)
+
     def on_data(self, data: Slice):
         if self.first_bar_date is None:
             self.first_bar_date = self.time.date()
@@ -226,21 +279,25 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             self.equity_history.append((current_date, idx_val, spy_price))
 
             if (self.trading_days_seen % self.plot_every_n_days == 0) or (self.trading_days_seen == 1):
-                spy_tr_val = 100000.0 * (spy_price / self.spy_start_price)
-
-                self.plot("Log Performance", "Portfolio", math.log10(max(1.0, idx_val)))
-                self.plot("Log Performance", "SPY TR", math.log10(max(1.0, spy_tr_val)))
+                if self.port_slopes:
+                    self.plot("Log Return Slope", "Portfolio Slope", self.port_slopes[-1])
+                    self.plot("Log Return Slope", "SPY TR Slope", self.spy_slopes[-1])
 
                 for period in ["1-Year", "3-Year", "5-Year"]:
-                    records = self.rolling_excess_records[period]
-                    if records:
-                        self.plot(f"Rolling {period}", "Excess (%)", records[-1])
+                    excess_recs = self.rolling_excess_records[period]
+                    if excess_recs:
+                        self.plot(f"Rolling {period}", "Portfolio", self.rolling_port_records[period][-1])
+                        self.plot(f"Rolling {period}", "SPY TR", self.rolling_spy_records[period][-1])
+                        self.plot(f"Rolling {period}", "Excess (%)", excess_recs[-1])
+                        self.plot(f"Rolling {period}", "Baseline", 0.0)
 
                 if self.jensens_alphas:
                     self.plot("Jensens Alpha", "Alpha (%)", self.jensens_alphas[-1])
+                    self.plot("Jensens Alpha", "SPY TR", 0.0)
 
                 if self.betas:
                     self.plot("Portfolio Beta", "Beta", self.betas[-1])
+                    self.plot("Portfolio Beta", "SPY TR", 1.0)
 
         if self.rebalance_stage == 0 or self.portfolio.total_portfolio_value <= 0:
             return
