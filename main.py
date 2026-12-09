@@ -368,7 +368,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
             f"Index CAGR: {idx_cagr:.2f}% | S&P 500 TR CAGR: {spy_cagr:.2f}% | Spread: {idx_cagr - spy_cagr:+.2f}%",
             f"Average Annualized Jensen's Alpha: {avg_alpha:+.2f}% | Average Beta: {avg_beta:.2f}",
             "=" * 88,
-            f"{'Horizon':<8} | {'Windows':<8} | {'Hit Rate (%)':<14} | {'Avg Alpha (%)':<15} | {'Max Outperf (%)':<16} | {'Min Outperf (%)':<16}",
+            f"{'Horizon':<8} | {'Windows':<8} | {'Hit Rate (%)':<14} | {'Avg Alpha (%)':<15} | {'Max Alpha (%)':<15}",
             "-" * 88
         ]
 
@@ -379,8 +379,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
                 hit_rate = (sum(1 for x in recs if x > 0) / total_w) * 100.0
                 avg_excess = sum(recs) / total_w
                 max_excess = max(recs)
-                min_excess = min(recs)
-                lines.append(f"{period:<8} | {total_w:<8} | {hit_rate:>13.2f}% | {avg_excess:>14.2f}% | {max_excess:>15.2f}% | {min_excess:>15.2f}%")
+                lines.append(f"{period:<8} | {total_w:<8} | {hit_rate:>13.2f}% | {avg_excess:>14.2f}% | {max_excess:>14.2f}%")
             else:
                 lines.append(f"{period:<8} | Insufficient history ({len(self.equity_history)}/{self.rolling_specs[period]['days']} days)")
 
