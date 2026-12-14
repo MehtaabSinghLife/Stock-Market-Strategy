@@ -144,7 +144,7 @@ class CustomGlobalFundamentalIndex(QCAlgorithm):
 
             if 0 < sales_yield < 10.0 and 0 < fcf_yield < 1.0 and 0 < gross_margin <= 1.0 and roic > 0 and growth > 0.04:
                 geom_size = math.sqrt((f.market_cap * sales_yield * gross_margin) * (f.market_cap * fcf_yield))
-                size_term = math.log(max(2.0, geom_size))
+                size_term = math.log(max(1.0, math.log(max(1.0, geom_size))))
                 val_term = math.log(1.0 + max(0.01, min(fcf_yield, 0.25)) * 100.0)
                 metric = size_term * min(roic, 1.0) * max(0.10, 1.0 + min(growth, 1.0)) * val_term
 
